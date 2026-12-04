@@ -153,8 +153,6 @@ class ConcordiaUserAdmin(UserAdmin):
 
     inlines = (*UserAdmin.inlines, UserLockStatusInline)
     list_filter = (LockedAccountFilter, *UserAdmin.list_filter)
-    inlines = (*UserAdmin.inlines, UserLockStatusInline)
-    list_filter = (LockedAccountFilter, *UserAdmin.list_filter)
     list_display = (
         "username",
         "email",
@@ -163,7 +161,6 @@ class ConcordiaUserAdmin(UserAdmin):
         "transcription_count",
         "review_count",
     )
-    list_display = (*list_display, "locked")
     list_display = (*list_display, "locked")
 
     def get_queryset(
@@ -182,7 +179,6 @@ class ConcordiaUserAdmin(UserAdmin):
         Returns:
             QuerySet[User]: Queryset with related profiles preloaded.
         """
-        qs = super().get_queryset(request).select_related("profile", "lock_status")
         qs = super().get_queryset(request).select_related("profile", "lock_status")
         return qs
 
