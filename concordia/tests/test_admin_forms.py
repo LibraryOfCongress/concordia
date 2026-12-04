@@ -9,9 +9,12 @@ from concordia.admin.forms import (
     SanitizedDescriptionAdminForm,
     TinyMCEMediaMixin,
     TopicAdminForm,
+    UserLockStatusForm,
     get_cache_name_choices,
 )
-from concordia.models import Campaign
+from concordia.models import Campaign, ConcordiaUser, UserLockStatus
+
+from .utils import CreateTestUsers
 
 
 class SanitizedDescriptionAdminFormTests(TestCase):
@@ -127,3 +130,64 @@ class TinyMCEMediaMixinTests(TestCase):
         rendered_topic_media = str(topic_form.media)
         self.assertIn('type="module"', rendered_topic_media)
         self.assertIn("tinymce_picker", rendered_topic_media)
+
+
+class UserLockStatusFormTest(CreateTestUsers, TestCase):
+    def setUp(self):
+        self.user = self.create_test_user()
+        self.proxy = ConcordiaUser.objects.get(pk=self.user.pk)
+
+    def test_locking_requires_reason(self):
+        form = UserLockStatusForm(
+            data={"is_locked": True, "lock_reason": "", "unlock_reason": ""},
+            instance=UserLockStatus(user=self.user),
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("lock_reason", form.errors)
+
+    def test_locking_with_reason_is_valid(self):
+        form = UserLockStatusForm(
+            data={"is_locked": True, "lock_reason": "spamming", "unlock_reason": ""},
+            instance=UserLockStatus(user=self.user),
+        )
+
+        self.assertTrue(form.is_valid())
+
+    def test_unlocking_requires_reason(self):
+        self.proxy.lock("spamming")
+        status = UserLockStatus.objects.get(user=self.user)
+
+        form = UserLockStatusForm(
+            data={"is_locked": False, "lock_reason": "spamming", "unlock_reason": ""},
+            instance=status,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("unlock_reason", form.errors)
+
+    def test_unlocking_with_reason_is_valid(self):
+        self.proxy.lock("spamming")
+        status = UserLockStatus.objects.get(user=self.user)
+
+        form = UserLockStatusForm(
+            data={
+                "is_locked": False,
+                "lock_reason": "spamming",
+                "unlock_reason": "verified",
+            },
+            instance=status,
+        )
+
+        self.assertTrue(form.is_valid())
+
+    def test_editing_locked_account_keeps_existing_reason_valid(self):
+        self.proxy.lock("spamming")
+        status = UserLockStatus.objects.get(user=self.user)
+
+        form = UserLockStatusForm(
+            data={"is_locked": True, "lock_reason": "updated", "unlock_reason": ""},
+            instance=status,
+        )
+
+        self.assertTrue(form.is_valid())

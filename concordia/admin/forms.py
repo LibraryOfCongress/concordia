@@ -20,6 +20,7 @@ from ..models import (
     ProjectTopic,
     Topic,
     TranscriptionStatus,
+    UserLockStatus,
 )
 
 logger = logging.getLogger(__name__)
@@ -454,3 +455,39 @@ class KeyMetricsReportAdminForm(forms.ModelForm):
                 "rebuilt."
             ),
         }
+
+
+class UserLockStatusForm(forms.ModelForm):
+    """
+    Admin inline form for a user's lock status.
+
+    Requires a reason whenever the account is locked, and an unlock reason
+    when an admin unlocks a locked account, so other admins can see why the
+    state changed. This check applies only to edits made in the admin;
+    ``ConcordiaUser.lock()`` and ``unlock()`` are not affected.
+    """
+
+    class Meta:
+        model = UserLockStatus
+        fields = ("is_locked", "lock_reason", "unlock_reason")
+
+    def clean(self) -> dict:
+        """
+        Validate that the required reason is present for the requested state.
+
+        Returns:
+            dict: The cleaned form data.
+        """
+        cleaned = super().clean()
+        is_locked = cleaned.get("is_locked")
+        # clean() runs before the instance is updated, so this is the saved state
+        was_locked = self.instance.pk is not None and self.instance.is_locked
+
+        if is_locked and not cleaned.get("lock_reason", "").strip():
+            self.add_error("lock_reason", "Enter a reason for locking this account.")
+        if was_locked and not is_locked:
+            if not cleaned.get("unlock_reason", "").strip():
+                self.add_error(
+                    "unlock_reason", "Enter a reason for unlocking this account."
+                )
+        return cleaned

@@ -60,7 +60,9 @@ from ..models import (
     Transcription,
     TutorialCard,
     UserAssetTagCollection,
+    UserLockStatus,
     UserProfileActivity,
+    user_is_locked,
 )
 from ..tasks.retirement import retire_campaign
 from ..views.campaigns import ReportCampaignView
@@ -86,6 +88,7 @@ from .filters import (
     ItemCampaignListFilter,
     ItemCampaignStatusListFilter,
     ItemProjectListFilter,
+    LockedAccountFilter,
     NextAssetCampaignListFilter,
     OcrGeneratedFilter,
     OcrOriginatedFilter,
@@ -118,9 +121,26 @@ from .forms import (
     ProjectAdminForm,
     ProjectTopicInlineForm,
     TopicAdminForm,
+    UserLockStatusForm,
 )
 
 logger = logging.getLogger(__name__)
+
+
+class UserLockStatusInline(admin.StackedInline):
+    model = UserLockStatus
+    form = UserLockStatusForm
+    can_delete = False
+    extra = 0
+    max_num = 1
+    readonly_fields = ("locked_datetime", "unlocked_datetime")
+    fields = (
+        "is_locked",
+        "lock_reason",
+        "locked_datetime",
+        "unlock_reason",
+        "unlocked_datetime",
+    )
 
 
 class ConcordiaUserAdmin(UserAdmin):
@@ -131,6 +151,8 @@ class ConcordiaUserAdmin(UserAdmin):
     CSV and Excel export actions.
     """
 
+    inlines = (*UserAdmin.inlines, UserLockStatusInline)
+    list_filter = (LockedAccountFilter, *UserAdmin.list_filter)
     list_display = (
         "username",
         "email",
@@ -139,6 +161,7 @@ class ConcordiaUserAdmin(UserAdmin):
         "transcription_count",
         "review_count",
     )
+    list_display = (*list_display, "locked")
 
     def get_queryset(
         self,
@@ -156,7 +179,7 @@ class ConcordiaUserAdmin(UserAdmin):
         Returns:
             QuerySet[User]: Queryset with related profiles preloaded.
         """
-        qs = super().get_queryset(request).select_related("profile")
+        qs = super().get_queryset(request).select_related("profile", "lock_status")
         return qs
 
     @admin.display(
@@ -173,6 +196,10 @@ class ConcordiaUserAdmin(UserAdmin):
     def review_count(self, obj: User) -> int:
         return obj.profile.review_count
 
+    @admin.display(boolean=True, description="Locked")
+    def locked(self, obj):
+        return user_is_locked(obj)
+
     EXPORT_FIELDS = (
         "username",
         "email",
@@ -185,11 +212,17 @@ class ConcordiaUserAdmin(UserAdmin):
         "last_login",
         "profile__transcribe_count",
         "profile__review_count",
+        "lock_status__is_locked",
+        "lock_status__locked_datetime",
+        "lock_status__lock_reason",
     )
 
     EXTRA_VERBOSE_NAMES = {
         "profile__transcribe_count": "transcription count",
         "profile__review_count": "review count",
+        "lock_status__is_locked": "locked",
+        "lock_status__locked_datetime": "locked at",
+        "lock_status__lock_reason": "lock reason",
     }
 
     def export_users_as_csv(
@@ -239,6 +272,33 @@ class ConcordiaUserAdmin(UserAdmin):
         )
 
     actions = (anonymize_action, export_users_as_csv, export_users_as_excel)
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        """
+        Return the admin form field for a model field, adjusting help text.
+
+        Replaces the stock ``is_active`` help text, which suggests unchecking
+        the box "instead of deleting accounts", with a plain description. This
+        changes only what this admin's add and change forms display. The
+        model field and its migrations are untouched.
+
+        Args:
+            db_field (django.db.models.Field): The model field being rendered.
+            request (HttpRequest): Current admin request.
+            **kwargs: Extra options passed through to Django's default
+                implementation.
+
+        Returns:
+            django.forms.Field | None: The form field, with updated help text
+            when ``db_field`` is ``is_active``.
+        """
+        formfield = super().formfield_for_dbfield(db_field, request, **kwargs)
+        if db_field.name == "is_active":
+            formfield.help_text = (
+                "Designates whether this user should be treated as active. "
+                "User Lock Status is below Important dates."
+            )
+        return formfield
 
 
 admin.site.unregister(User)

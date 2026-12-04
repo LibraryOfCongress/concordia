@@ -415,3 +415,22 @@ class SupersededListFilter(admin.SimpleListFilter):
                 _is_superseded=False
             )
         return queryset
+
+
+class LockedAccountFilter(admin.SimpleListFilter):
+    """
+    Filter users by whether they have been locked.
+    """
+
+    title = "locked status"
+    parameter_name = "locked"
+
+    def lookups(self, request, model_admin):
+        return (("yes", "Locked"), ("no", "Not locked"))
+
+    def queryset(self, request, queryset):
+        if self.value() == "yes":
+            return queryset.filter(lock_status__is_locked=True)
+        if self.value() == "no":
+            return queryset.exclude(lock_status__is_locked=True)
+        return queryset

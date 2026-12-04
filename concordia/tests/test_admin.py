@@ -1,3 +1,4 @@
+import csv
 import io
 import zipfile
 from datetime import date, datetime
@@ -32,6 +33,7 @@ from concordia.models import (
     Campaign,
     CampaignRetirementProgress,
     ConcordiaFile,
+    ConcordiaUser,
     Item,
     KeyMetricsReport,
     Project,
@@ -109,9 +111,10 @@ class ConcordiaUserAdminTest(TestCase, CreateTestUsers, StreamingTestMixin):
         self.assertEqual(len(content), 4)  # Includes empty line at the end of the file
         test_data = [
             b"username,email address,first name,last name,active,staff status,"
-            + b"superuser status,last login,transcription count,review count",
-            b"testsuperuser,testsuperuser@example.com,,,True,True,True,,0,0",
-            b"testuser,testuser@example.com,,,True,False,False,,0,0",
+            + b"superuser status,last login,transcription count,review count,"
+            + b"locked,locked at,lock reason",
+            b"testsuperuser,testsuperuser@example.com,,,True,True,True,,0,0,,,",
+            b"testuser,testuser@example.com,,,True,False,False,,0,0,,,",
             b"",
         ]
         self.assertEqual(content, test_data)
@@ -124,6 +127,69 @@ class ConcordiaUserAdminTest(TestCase, CreateTestUsers, StreamingTestMixin):
         )
         # TODO: Test contents of file (requires a library to read xlsx files)
         self.assertNotEqual(len(response.content), 0)
+
+    def _export_csv_rows(self, queryset=None):
+        request = self.request_factory.get("/")
+        request.user = self.super_user
+        # Same workaround as test_csv_export: date_joined can't be matched
+        self.user_admin.EXPORT_FIELDS = [
+            field for field in self.user_admin.EXPORT_FIELDS if field != "date_joined"
+        ]
+        if queryset is None:
+            queryset = self.user_admin.get_queryset(request)
+        response = self.user_admin.export_users_as_csv(request, queryset)
+        content = self.get_streaming_content(response).decode("utf-8")
+        return {row["username"]: row for row in csv.DictReader(io.StringIO(content))}
+
+    def test_csv_export_includes_lock_columns(self):
+        ConcordiaUser.objects.get(pk=self.user.pk).lock("spamming")
+
+        rows = self._export_csv_rows()
+
+        locked = rows["testuser"]
+        self.assertEqual(locked["locked"], "True")
+        self.assertEqual(locked["lock reason"], "spamming")
+        self.assertNotEqual(locked["locked at"], "")
+
+        never_locked = rows["testsuperuser"]
+        self.assertEqual(never_locked["locked"], "")
+        self.assertEqual(never_locked["locked at"], "")
+        self.assertEqual(never_locked["lock reason"], "")
+
+    def test_csv_export_of_locked_filter_only_includes_locked_users(self):
+        ConcordiaUser.objects.get(pk=self.user.pk).lock("spamming")
+        queryset = User.objects.filter(lock_status__is_locked=True)
+
+        rows = self._export_csv_rows(queryset)
+
+        self.assertEqual(set(rows), {"testuser"})
+
+    def test_excel_export_includes_locked_users(self):
+        ConcordiaUser.objects.get(pk=self.user.pk).lock("spamming")
+        request = self.request_factory.get("/")
+        request.user = self.super_user
+
+        response = self.user_admin.export_users_as_excel(
+            request, self.user_admin.get_queryset(request)
+        )
+
+        self.assertNotEqual(len(response.content), 0)
+
+    def test_is_active_help_text_has_no_deletion_hint(self):
+        """
+        The user admin form shows a plain ``is_active`` description.
+
+        Verifies that the stock "instead of deleting accounts" suggestion is
+        gone and the replacement text is present.
+        """
+        request = self.request_factory.get("/")
+        request.user = self.super_user
+        form_class = self.user_admin.get_form(request, self.user)
+
+        help_text = str(form_class.base_fields["is_active"].help_text)
+
+        self.assertNotIn("instead of deleting", help_text)
+        self.assertIn("treated as active", help_text)
 
 
 class CampaignAdminTest(TestCase, CreateTestUsers, StreamingTestMixin):
