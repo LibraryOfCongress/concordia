@@ -215,6 +215,8 @@ class ConcordiaUserAdmin(UserAdmin):
         "lock_status__is_locked",
         "lock_status__locked_datetime",
         "lock_status__lock_reason",
+        "lock_status__unlocked_datetime",
+        "lock_status__unlock_reason",
     )
 
     EXTRA_VERBOSE_NAMES = {
@@ -223,6 +225,8 @@ class ConcordiaUserAdmin(UserAdmin):
         "lock_status__is_locked": "locked",
         "lock_status__locked_datetime": "locked at",
         "lock_status__lock_reason": "lock reason",
+        "lock_status__unlocked_datetime": "unlocked at",
+        "lock_status__unlock_reason": "unlock reason",
     }
 
     def export_users_as_csv(

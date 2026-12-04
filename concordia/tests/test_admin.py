@@ -112,9 +112,9 @@ class ConcordiaUserAdminTest(TestCase, CreateTestUsers, StreamingTestMixin):
         test_data = [
             b"username,email address,first name,last name,active,staff status,"
             + b"superuser status,last login,transcription count,review count,"
-            + b"locked,locked at,lock reason",
-            b"testsuperuser,testsuperuser@example.com,,,True,True,True,,0,0,,,",
-            b"testuser,testuser@example.com,,,True,False,False,,0,0,,,",
+            + b"locked,locked at,lock reason,unlocked at,unlock reason",
+            b"testsuperuser,testsuperuser@example.com,,,True,True,True,,0,0,,,,,",
+            b"testuser,testuser@example.com,,,True,False,False,,0,0,,,,,",
             b"",
         ]
         self.assertEqual(content, test_data)
@@ -155,6 +155,24 @@ class ConcordiaUserAdminTest(TestCase, CreateTestUsers, StreamingTestMixin):
         self.assertEqual(never_locked["locked"], "")
         self.assertEqual(never_locked["locked at"], "")
         self.assertEqual(never_locked["lock reason"], "")
+
+    def test_csv_export_includes_unlock_columns(self):
+        proxy = ConcordiaUser.objects.get(pk=self.user.pk)
+        proxy.lock("spamming")
+        proxy.unlock("verified with user")
+
+        rows = self._export_csv_rows()
+
+        unlocked = rows["testuser"]
+        self.assertEqual(unlocked["locked"], "False")
+        self.assertEqual(unlocked["lock reason"], "spamming")
+        self.assertNotEqual(unlocked["locked at"], "")
+        self.assertEqual(unlocked["unlock reason"], "verified with user")
+        self.assertNotEqual(unlocked["unlocked at"], "")
+
+        never_locked = rows["testsuperuser"]
+        self.assertEqual(never_locked["unlocked at"], "")
+        self.assertEqual(never_locked["unlock reason"], "")
 
     def test_csv_export_of_locked_filter_only_includes_locked_users(self):
         ConcordiaUser.objects.get(pk=self.user.pk).lock("spamming")
