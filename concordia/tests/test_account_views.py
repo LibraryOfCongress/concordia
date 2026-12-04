@@ -6,9 +6,11 @@ from smtplib import SMTPException
 from unittest.mock import patch
 
 from django import forms
+from django.conf import settings
 from django.contrib.messages import get_messages
 from django.core import mail, signing
 from django.core.cache import cache
+from django.shortcuts import resolve_url
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils.timezone import now
@@ -451,3 +453,92 @@ class ConcordiaAccountViewTests(
         self.assertFalse(user.is_superuser)
         self.assertFalse(user.is_active)
         self.assertEqual(len(mail.outbox), 1)
+
+    def _lock_logged_in_user(self, reason="test lock"):
+        ConcordiaUser.objects.get(pk=self.user.pk).lock(reason)
+
+    def assertRedirectsToLogin(self, response):
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response.url.startswith(resolve_url(settings.LOGIN_URL)))
+
+    def test_unlocked_user_can_view_password_change(self):
+        self.login_user()
+
+        response = self.client.get(reverse("password_change"))
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_locked_user_cannot_view_password_change(self):
+        self.login_user()
+        self._lock_logged_in_user()
+
+        response = self.client.get(reverse("password_change"))
+
+        self.assertRedirectsToLogin(response)
+
+    def test_locked_user_cannot_change_password(self):
+        self.login_user()
+        self._lock_logged_in_user()
+        new_pw = "ASdf12&&new"
+
+        response = self.client.post(
+            reverse("password_change"),
+            {
+                "old_password": self.user._password,
+                "new_password1": new_pw,
+                "new_password2": new_pw,
+            },
+        )
+
+        self.assertRedirectsToLogin(response)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password(self.user._password))
+        self.assertFalse(self.user.check_password(new_pw))
+
+    def test_locked_user_cannot_view_profile(self):
+        self.login_user()
+        self._lock_logged_in_user()
+
+        response = self.client.get(reverse("user-profile"))
+
+        self.assertRedirectsToLogin(response)
+
+    def test_locked_user_cannot_delete_account(self):
+        self.login_user()
+        self._lock_logged_in_user()
+
+        response = self.client.post(reverse("account-deletion"))
+
+        self.assertRedirectsToLogin(response)
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_ajax_session_status_for_locked_user_is_anonymous(self):
+        # The front end polls this to decide whether to show the user as
+        # signed in, so a locked user must look signed out immediately.
+        self.login_user()
+        self._lock_logged_in_user()
+
+        response = self.client.get(reverse("ajax-session-status"))
+
+        data = self.assertValidJSON(response)
+        self.assertEqual(data, {})
+
+    def test_old_session_stays_blocked_after_unlock(self):
+        self.login_user()
+        self._lock_logged_in_user()
+        ConcordiaUser.objects.get(pk=self.user.pk).unlock()
+
+        response = self.client.get(reverse("password_change"))
+
+        self.assertRedirectsToLogin(response)
+
+    def test_fresh_login_works_after_unlock(self):
+        self.login_user()
+        self._lock_logged_in_user()
+        ConcordiaUser.objects.get(pk=self.user.pk).unlock()
+
+        self.client.login(username=self.user.username, password=self.user._password)
+        response = self.client.get(reverse("password_change"))
+
+        self.assertEqual(response.status_code, 200)

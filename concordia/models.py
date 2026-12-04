@@ -80,8 +80,8 @@ class ConcordiaUser(User):
     Proxy model adding Concordia-specific helpers and rate-limit tracking.
 
     This avoids changing the base ``auth.User`` model while still attaching
-    project-specific behavior such as email reconfirmation flow and review
-    rate limiting.
+    project-specific behavior such as email reconfirmation flow, review rate
+    limiting and user locking.
     """
 
     class Meta:
@@ -261,6 +261,48 @@ class ConcordiaUser(User):
             valid_timestamps.append(now)
             cache.set(key, valid_timestamps, 60)
 
+    @property
+    def is_locked(self):
+        """
+        Adds an is_locked property for the locked user.
+
+        Args:
+            user.pk (int).
+
+        Returns:
+            Return whether the account is locked.
+        """
+        return user_is_locked(self)
+
+    def lock(self, reason=""):
+        """
+        Adds a lock(reason) method to set the fields to allow sessions to be purged.
+
+        Args:
+            reason (text).
+
+        Returns:
+            Lock the account with an admin-supplied reason.
+        """
+        UserLockStatus.objects.update_or_create(
+            user_id=self.pk, defaults={"is_locked": True, "lock_reason": reason}
+        )
+
+    def unlock(self, reason=""):
+        """
+        Adds an unlock() method to set the user's lock field.
+
+        Args:
+            user.pk (int).
+            reason (text).
+
+        Returns:
+            Unlock the account with an admin-supplied reason.
+        """
+        UserLockStatus.objects.update_or_create(
+            user_id=self.pk, defaults={"is_locked": False, "unlock_reason": reason}
+        )
+
 
 class UserProfile(MetricsModelMixin("userprofile"), models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="profile")
@@ -270,6 +312,69 @@ class UserProfile(MetricsModelMixin("userprofile"), models.Model):
     review_count = models.IntegerField(
         default=0, verbose_name="transcription review count"
     )
+
+
+class UserLockStatus(models.Model):
+    """
+    OneToOneField model to add fields for Admins to lock users due to unwanted behavior.
+
+    This avoids changing the base ``auth.User`` model while still adding
+    fields for account administion.
+    """
+
+    user = models.OneToOneField(
+        User, on_delete=models.CASCADE, related_name="lock_status"
+    )
+    is_locked = models.BooleanField(default=False, db_index=True)
+    locked_datetime = models.DateTimeField(null=True, blank=True)
+    lock_reason = models.TextField(blank=True)
+    session_version = models.PositiveIntegerField(default=0)
+    unlock_reason = models.TextField(blank=True)
+    unlocked_datetime = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name_plural = "user lock statuses"
+
+    def save(self, *args, **kwargs):
+        was_locked = (
+            not self._state.adding
+            and UserLockStatus.objects.filter(pk=self.pk, is_locked=True).exists()
+        )
+
+        if self.is_locked and not was_locked:
+            # Unlocked -> locked: start a new lock cycle and invalidate sessions.
+            self.locked_datetime = timezone.now()
+            self.unlocked_datetime = None
+            self.unlock_reason = ""
+            self.session_version += 1
+        elif not self.is_locked and was_locked:
+            # Locked -> unlocked: keep the lock details, record the unlock.
+            self.unlocked_datetime = timezone.now()
+
+        # update_or_create() passes update_fields; keep derived fields in it.
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None:
+            kwargs["update_fields"] = {
+                *update_fields,
+                "locked_datetime",
+                "unlocked_datetime",
+                "unlock_reason",
+                "session_version",
+            }
+        super().save(*args, **kwargs)
+
+
+SESSION_VERSION_KEY = "account_session_version"
+
+
+def user_session_version(user) -> int:
+    status = getattr(user, "lock_status", None)  # missing row -> 0
+    return status.session_version if status else 0
+
+
+def user_is_locked(user) -> bool:
+    status = getattr(user, "lock_status", None)  # missing row -> not locked
+    return bool(status and status.is_locked)
 
 
 class OverlayPosition(object):

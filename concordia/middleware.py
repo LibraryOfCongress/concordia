@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.contrib.auth import logout
 from django.core import signing
 from maintenance_mode.http import get_maintenance_response
 from maintenance_mode.middleware import (
@@ -6,6 +7,7 @@ from maintenance_mode.middleware import (
 )
 
 from concordia.logging import ConcordiaLogger
+from concordia.models import SESSION_VERSION_KEY, user_session_version
 
 from .maintenance import need_maintenance_response
 
@@ -19,6 +21,10 @@ class MaintenanceModeMiddleware(BaseMaintenanceModeMiddleware):
         return None
 
 
+# n.b. Locking an account does not revoke this cookie at the edge. It only
+# skips bot challenges and grants no access; Django rejects locked users in
+# EmailOrUsernameModelBackend.get_user(). The cookie is deleted on the user's
+# next request that reaches Django.
 class CloudflareAuthStatusMiddleware:
     """
     Set signed cookies for authenticated users to expedite bot-filtering.
@@ -129,3 +135,24 @@ class CloudflareAuthStatusMiddleware:
             response.delete_cookie(current_cookie_name)
 
         return response
+
+
+class AccountSessionVersionMiddleware:
+    """
+    Log out sessions created before the account was last locked.
+
+    Compares the version stored at login with the account's current
+    ``session_version``. A mismatch means the account was locked since the
+    session began, so the session is flushed even after an unlock.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated:
+            stored = request.session.get(SESSION_VERSION_KEY, 0)
+            if stored != user_session_version(user):
+                logout(request)
+        return self.get_response(request)

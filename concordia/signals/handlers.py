@@ -21,10 +21,12 @@ from flags.state import flag_enabled
 
 from concordia.logging import ConcordiaLogger
 from concordia.models import (
+    SESSION_VERSION_KEY,
     Asset,
     Transcription,
     TranscriptionStatus,
     UserProfile,
+    user_session_version,
 )
 from concordia.tasks.assets import calculate_difficulty_values
 from concordia.tasks.useractivity import update_useractivity_cache
@@ -81,6 +83,18 @@ def clear_reservation_token(
         )
 
     logger.info("Successful user login with username %s", user)
+
+
+@receiver(user_logged_in)
+def store_account_session_version(
+    sender: type[User],
+    request: HttpRequest | None,
+    user: User,
+    **kwargs: Any,
+) -> None:
+    """Stamp the session with the account's current session version."""
+    if request is not None:
+        request.session[SESSION_VERSION_KEY] = user_session_version(user)
 
 
 @receiver(user_login_failed)
