@@ -1,7 +1,7 @@
 {
     "_meta": {
         "hash": {
-            "sha256": "ca3ca89ecd8c220363d8a0429c216fb629e513858248236bc785cc5a774b5d05"
+            "sha256": "a4e44aa20d6069574892535be9a42944ef80af449a0ed4ea9179f633f8e642a3"
         },
         "pipfile-spec": 6,
         "requires": {
@@ -2523,12 +2523,12 @@
         },
         "xlsxwriter": {
             "hashes": [
-                "sha256:254b1c37a368c444eac6e2f867405cc9e461b0ed97a3233b2ac1e574efb4140c",
-                "sha256:9a5db42bc5dff014806c58a20b9eae7322a134abb6fce3c92c181bfb275ec5b3"
+                "sha256:428f41ab403564b0c4572112aa1f6ff92bbe2a4a75eb2f18e4e631b8d3645808",
+                "sha256:655bd84020f3edbff5b5b6bd188d0b9865064c999aafccdae63e44d3f9dadf7e"
             ],
             "index": "pypi",
             "markers": "python_version >= '3.8'",
-            "version": "==3.2.9"
+            "version": "==3.3.5"
         },
         "zope-interface": {
             "hashes": [
