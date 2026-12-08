@@ -11,6 +11,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from concordia.models import (
+    SESSION_VERSION_KEY,
     Asset,
     AssetTranscriptionReservation,
     Campaign,
@@ -27,11 +28,14 @@ from concordia.models import (
     Topic,
     Transcription,
     TranscriptionStatus,
+    UserLockStatus,
     UserProfile,
     UserProfileActivity,
     _update_useractivity_cache,
     resource_file_upload_path,
     update_userprofileactivity_table,
+    user_is_locked,
+    user_session_version,
     validated_get_or_create,
 )
 from concordia.signals.handlers import create_user_profile, on_transcription_save
@@ -637,6 +641,142 @@ class UserProfileTestCase(CreateTestUsers, TestCase):
         self.assertEqual(user.profile.transcribe_count, 1)
 
         signals.post_save.connect(create_user_profile, sender=settings.AUTH_USER_MODEL)
+
+
+class UserLockStatusTestCase(CreateTestUsers, TestCase):
+    def setUp(self):
+        self.user = self.create_user("tester")
+        self.proxy = ConcordiaUser.objects.get(pk=self.user.pk)
+
+    def test_user_without_status_row_is_not_locked(self):
+        self.assertFalse(user_is_locked(self.user))
+        self.assertFalse(self.proxy.is_locked)
+        self.assertEqual(user_session_version(self.user), 0)
+        self.assertFalse(UserLockStatus.objects.filter(user=self.user).exists())
+
+    def test_lock_sets_fields(self):
+        before = timezone.now()
+        self.proxy.lock("spamming")
+
+        status = UserLockStatus.objects.get(user=self.user)
+        self.assertTrue(status.is_locked)
+        self.assertEqual(status.lock_reason, "spamming")
+        self.assertGreaterEqual(status.locked_datetime, before)
+        self.assertEqual(status.session_version, 1)
+
+    def test_is_locked_property_reflects_state(self):
+        self.proxy.lock("spamming")
+        self.assertTrue(ConcordiaUser.objects.get(pk=self.user.pk).is_locked)
+
+        self.proxy.unlock()
+        self.assertFalse(ConcordiaUser.objects.get(pk=self.user.pk).is_locked)
+
+    def test_unlock_keeps_lock_fields_and_records_unlock(self):
+        self.proxy.lock("spamming")
+        self.proxy.unlock("verified with user")
+
+        status = UserLockStatus.objects.get(user=self.user)
+        self.assertFalse(status.is_locked)
+        self.assertEqual(status.lock_reason, "spamming")
+        self.assertIsNotNone(status.locked_datetime)
+        self.assertEqual(status.unlock_reason, "verified with user")
+        self.assertIsNotNone(status.unlocked_datetime)
+        # Version is not decremented, so old sessions stay invalid.
+        self.assertEqual(status.session_version, 1)
+
+    def test_each_new_lock_increments_session_version(self):
+        self.proxy.lock("first")
+        self.proxy.unlock("ok")
+        self.proxy.lock("second")
+
+        status = UserLockStatus.objects.get(user=self.user)
+        self.assertEqual(status.session_version, 2)
+        self.assertEqual(status.lock_reason, "second")
+
+    def test_relock_resets_unlock_fields(self):
+        self.proxy.lock("first")
+        self.proxy.unlock("ok")
+        self.proxy.lock("second")
+
+        status = UserLockStatus.objects.get(user=self.user)
+        self.assertEqual(status.unlock_reason, "")
+        self.assertIsNone(status.unlocked_datetime)
+        self.assertIsNotNone(status.locked_datetime)
+
+    def test_saving_unlocked_status_does_not_touch_unlock_fields(self):
+        self.proxy.lock("spamming")
+        self.proxy.unlock("verified")
+        status = UserLockStatus.objects.get(user=self.user)
+        original = status.unlocked_datetime
+
+        status.save()
+
+        status.refresh_from_db()
+        self.assertEqual(status.unlocked_datetime, original)
+        self.assertEqual(status.unlock_reason, "verified")
+        self.assertEqual(status.session_version, 1)
+
+    def test_new_unlocked_row_has_blank_unlock_fields(self):
+        status = UserLockStatus.objects.create(user=self.user)
+
+        self.assertEqual(status.unlock_reason, "")
+        self.assertIsNone(status.unlocked_datetime)
+        self.assertEqual(status.session_version, 0)
+
+    def test_saving_unlocked_status_does_not_increment_version(self):
+        status = UserLockStatus.objects.create(user=self.user)
+        status.save()
+
+        self.assertEqual(status.session_version, 0)
+
+    def test_locked_datetime_is_not_reset_by_later_saves(self):
+        self.proxy.lock("spamming")
+        status = UserLockStatus.objects.get(user=self.user)
+        original = status.locked_datetime
+
+        status.lock_reason = "updated reason"
+        status.save()
+
+        status.refresh_from_db()
+        self.assertEqual(status.locked_datetime, original)
+        self.assertEqual(status.lock_reason, "updated reason")
+
+    def test_status_deleted_with_user(self):
+        self.proxy.lock("spamming")
+        self.user.delete()
+
+        self.assertFalse(UserLockStatus.objects.exists())
+
+    def test_user_session_version_helper(self):
+        self.assertEqual(user_session_version(self.user), 0)
+        self.proxy.lock("spamming")
+        refreshed = ConcordiaUser.objects.select_related("lock_status").get(
+            pk=self.user.pk
+        )
+        self.assertEqual(user_session_version(refreshed), 1)
+
+    def test_session_version_key_constant(self):
+        self.assertEqual(SESSION_VERSION_KEY, "account_session_version")
+
+    def test_relocking_locked_account_does_not_increment_version(self):
+        self.proxy.lock("first")
+        self.proxy.lock("second")  # update_or_create on an already-locked row
+
+        status = UserLockStatus.objects.get(user=self.user)
+        self.assertEqual(status.session_version, 1)
+        self.assertEqual(status.lock_reason, "second")
+
+    def test_saving_locked_status_does_not_increment_version(self):
+        # e.g. an admin editing lock_reason on the user's inline
+        self.proxy.lock("spamming")
+        status = UserLockStatus.objects.get(user=self.user)
+
+        status.lock_reason = "edited"
+        status.save()
+
+        status.refresh_from_db()
+        self.assertEqual(status.session_version, 1)
+        self.assertEqual(status.lock_reason, "edited")
 
 
 class CampaignTestCase(TestCase):
