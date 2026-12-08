@@ -6,6 +6,8 @@ from django.contrib.auth.models import AbstractBaseUser
 from django.db.models import Q
 from django.http import HttpRequest
 
+from concordia.models import user_is_locked
+
 
 class EmailOrUsernameModelBackend(ModelBackend):
     """
@@ -80,3 +82,38 @@ class EmailOrUsernameModelBackend(ModelBackend):
             # https://code.djangoproject.com/ticket/20760)
             user_model().set_password(password)
         return None
+
+    def get_user(self, user_id: int) -> AbstractBaseUser | None:
+        """
+        Return the user for a session's stored ID, unless the account is blocked.
+
+        Django calls this on every request to turn the user ID stored in the
+        session into a user object. Returning ``None`` makes the request
+        anonymous, which ends the session's access without deleting it.
+
+        Behavior:
+          * Loads the user and its ``lock_status`` row in one query.
+          * Returns ``None`` if no user has the given ID.
+          * Returns ``None`` if the account is locked, so an admin locking an
+            account takes effect on that user's next request.
+          * Returns ``None`` if ``user_can_authenticate()`` is false, which for
+            ``ModelBackend`` means the user is inactive.
+
+        Args:
+            user_id:
+                Primary key of the user, as stored in the session.
+
+        Returns:
+            The user instance, or ``None`` if it does not exist, is locked,
+            or may not authenticate.
+        """
+        user_model = get_user_model()
+        try:
+            user = user_model._default_manager.select_related("lock_status").get(
+                pk=user_id
+            )
+        except user_model.DoesNotExist:
+            return None
+        if user_is_locked(user) or not self.user_can_authenticate(user):
+            return None
+        return user

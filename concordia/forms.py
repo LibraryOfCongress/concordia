@@ -14,6 +14,8 @@ from django_registration.backends.activation.views import RegistrationView
 from django_registration.forms import RegistrationForm
 from django_registration.signals import user_activated
 
+from concordia.models import user_is_locked
+
 from .turnstile.fields import TurnstileField
 
 User = get_user_model()
@@ -33,7 +35,8 @@ class AllowInactivePasswordResetForm(PasswordResetForm):
 
     def get_users(self, email: str) -> Iterator[User]:
         """
-        Yield users matching the provided email, including inactive accounts.
+        Yield users matching the provided email, including inactive accounts,
+        but not locked users(accounts).
 
         Args:
             email: Case-insensitive email address to search.
@@ -45,7 +48,7 @@ class AllowInactivePasswordResetForm(PasswordResetForm):
         # account in one step.
         all_users = User._default_manager.filter(
             **{"%s__iexact" % User.get_email_field_name(): email}
-        )
+        ).exclude(lock_status__is_locked=True)
         return (u for u in all_users if u.has_usable_password())
 
 
@@ -58,6 +61,15 @@ class ActivateAndSetPasswordForm(SetPasswordForm):
         django-registration ``user_activated`` signal to trigger the welcome
         email, then proceed with the normal password save.
     """
+
+    # Block reset links issued before user lock
+    def clean(self):
+        if user_is_locked(self.user):
+            raise forms.ValidationError(
+                "This account has been locked. Please contact support.",
+                code="locked",
+            )
+        return super().clean()
 
     # A successful password reset means the user
     # has confirmed their email address, so
@@ -142,6 +154,14 @@ class UserLoginForm(AuthenticationForm):
             "Please check for this message and click the link "
             "to finish your account registration."
         )
+
+        # If user is locked, do not send an activation email
+        if user_is_locked(user):
+            logger.warning("Locked user tried to log in with valid credentials.")
+            raise forms.ValidationError(
+                "This account has been locked. Please contact support.",
+                code="locked",
+            )
 
         # If the user provided a correct username and password combination,
         # but has not yet confirmed their email,

@@ -13,6 +13,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from concordia.middleware import CloudflareAuthStatusMiddleware
+from concordia.models import SESSION_VERSION_KEY, ConcordiaUser
 
 User = get_user_model()
 
@@ -117,3 +118,84 @@ class CloudflareAuthStatusMiddlewareTests(TestCase):
             mock_logger.call_args.kwargs["event_code"],
             "cloudflare_auth_cookie_corrupt_payload",
         )
+
+    def _lock_user(self, reason="test lock"):
+        ConcordiaUser.objects.get(pk=self.user.pk).lock(reason)
+
+    def test_locked_user_request_is_anonymous(self):
+        self.client.force_login(self.user)
+        self._lock_user()
+
+        response = self.client.get(reverse("homepage"))
+
+        self.assertFalse(response.wsgi_request.user.is_authenticated)
+
+    def test_cookie_deleted_when_user_is_locked(self):
+        self.client.force_login(self.user)
+        response = self.client.get(reverse("homepage"))
+        self.client.cookies[self.cookie_name] = response.cookies[self.cookie_name].value
+
+        self._lock_user()
+        response = self.client.get(reverse("homepage"))
+
+        self.assertIn(self.cookie_name, response.cookies)
+        self.assertEqual(response.cookies[self.cookie_name].value, "")
+
+    def test_locked_user_does_not_receive_new_cookie(self):
+        self.client.force_login(self.user)
+        self._lock_user()
+
+        response = self.client.get(reverse("homepage"))
+
+        self.assertNotIn(self.cookie_name, response.cookies)
+
+    def test_login_stores_session_version(self):
+        self.client.force_login(self.user)
+
+        self.assertEqual(self.client.session[SESSION_VERSION_KEY], 0)
+
+    def test_session_without_version_key_stays_logged_in(self):
+        # Sessions created before this feature shipped have no key.
+        self.client.force_login(self.user)
+        session = self.client.session
+        del session[SESSION_VERSION_KEY]
+        session.save()
+
+        response = self.client.get(reverse("homepage"))
+
+        self.assertTrue(response.wsgi_request.user.is_authenticated)
+
+    def test_old_session_rejected_after_unlock(self):
+        self.client.force_login(self.user)
+        self._lock_user()
+        ConcordiaUser.objects.get(pk=self.user.pk).unlock()
+
+        response = self.client.get(reverse("homepage"))
+
+        self.assertFalse(response.wsgi_request.user.is_authenticated)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_fresh_login_works_after_unlock(self):
+        self.client.force_login(self.user)
+        self._lock_user()
+        ConcordiaUser.objects.get(pk=self.user.pk).unlock()
+
+        self.client.force_login(User.objects.get(pk=self.user.pk))
+        response = self.client.get(reverse("homepage"))
+
+        self.assertTrue(response.wsgi_request.user.is_authenticated)
+        self.assertEqual(self.client.session[SESSION_VERSION_KEY], 1)
+
+    def test_relock_after_unlock_persists_fields(self):
+        # Exercises the update_or_create() path on an existing row.
+        wrapper = ConcordiaUser.objects.get(pk=self.user.pk)
+        wrapper.lock("first")
+        wrapper.unlock()
+        wrapper.lock("second")
+
+        status = wrapper.lock_status
+        status.refresh_from_db()
+        self.assertTrue(status.is_locked)
+        self.assertEqual(status.lock_reason, "second")
+        self.assertIsNotNone(status.locked_datetime)
+        self.assertEqual(status.session_version, 2)
