@@ -1,9 +1,12 @@
 from django.contrib.admin import ModelAdmin
+from django.contrib.auth.models import User
 from django.test import RequestFactory, TestCase
+from django.urls import reverse
 from django.utils import timezone
 
 from concordia.admin import (
     CardAdmin,
+    ConcordiaUserAdmin,
     HelpfulLinkAdmin,
     ItemAdmin,
     ProjectAdmin,
@@ -13,6 +16,7 @@ from concordia.admin import (
 from concordia.admin.filters import (
     CardCampaignListFilter,
     ItemProjectListFilter,
+    LockedAccountFilter,
     NextAssetCampaignListFilter,
     OcrGeneratedFilter,
     ProjectCampaignListFilter,
@@ -26,6 +30,7 @@ from concordia.admin_site import ConcordiaAdminSite
 from concordia.models import (
     Campaign,
     Card,
+    ConcordiaUser,
     HelpfulLink,
     Item,
     NextTranscribableCampaignAsset,
@@ -322,3 +327,66 @@ class SupersededListFilterTests(CreateTestUsers, TestCase):
         qs = f.queryset(None, Transcription.objects.all())
         ids = set(qs.values_list("id", flat=True))
         self.assertEqual(ids, {self.base.id, self.superseding.id, self.independent.id})
+
+
+class LockedAccountFilterTests(CreateTestUsers, TestCase):
+    def setUp(self):
+        self.locked = self.create_user("locked-user")
+        self.unlocked = self.create_user("unlocked-user")
+        self.never_locked = self.create_user("never-locked-user")
+        ConcordiaUser.objects.get(pk=self.locked.pk).lock("spamming")
+        # A row that exists but was unlocked again (not the same as no row).
+        proxy = ConcordiaUser.objects.get(pk=self.unlocked.pk)
+        proxy.lock("mistake")
+        proxy.unlock()
+
+    def _filter(self, params):
+        return LockedAccountFilter(None, params, User, ConcordiaUserAdmin)
+
+    def test_lookups(self):
+        request = RequestFactory().get("/admin/auth/user/")
+        lookups = dict(
+            self._filter({}).lookups(request, ConcordiaUserAdmin(User, None))
+        )
+        self.assertEqual(lookups["yes"], "Locked")
+        self.assertEqual(lookups["no"], "Not locked")
+
+    def test_queryset_locked_yes(self):
+        qs = self._filter({"locked": ("yes",)}).queryset(None, User.objects.all())
+        self.assertEqual(set(qs.values_list("pk", flat=True)), {self.locked.pk})
+
+    def test_queryset_locked_no_includes_users_without_status_row(self):
+        qs = self._filter({"locked": ("no",)}).queryset(None, User.objects.all())
+        self.assertEqual(
+            set(qs.values_list("pk", flat=True)),
+            {self.unlocked.pk, self.never_locked.pk},
+        )
+
+    def test_queryset_no_param_returns_all(self):
+        qs = self._filter({}).queryset(None, User.objects.all())
+        self.assertEqual(
+            set(qs.values_list("pk", flat=True)),
+            {self.locked.pk, self.unlocked.pk, self.never_locked.pk},
+        )
+
+    def test_queryset_ignores_unknown_value(self):
+        qs = self._filter({"locked": ("maybe",)}).queryset(None, User.objects.all())
+        self.assertEqual(
+            set(qs.values_list("pk", flat=True)),
+            {self.locked.pk, self.unlocked.pk, self.never_locked.pk},
+        )
+
+    def test_filter_is_registered_on_user_admin(self):
+        self.assertIn(LockedAccountFilter, ConcordiaUserAdmin.list_filter)
+
+    def test_changelist_filters_by_locked(self):
+        admin_user = self.create_super_user()
+        self.client.force_login(admin_user)
+
+        response = self.client.get(
+            reverse("admin:auth_user_changelist"), {"locked": "yes"}
+        )
+
+        self.assertEqual(response.status_code, 200)
+        usernames = {u.username for u in response.context["cl"].result_list}
+        self.assertEqual(usernames, {"locked-user"})
