@@ -1,7 +1,7 @@
 {
     "_meta": {
         "hash": {
-            "sha256": "74593953ca69d0f8ab6047898f94549d951e254cf8cf14f0d5dd6e69e5a63b27"
+            "sha256": "cf63eec79652f4b7b6a2727f305c0f1a149013e2bf5d75c9f24d46ef9acab550"
         },
         "pipfile-spec": 6,
         "requires": {
@@ -1684,12 +1684,12 @@
         },
         "prometheus-client": {
             "hashes": [
-                "sha256:5e373b75c31afb3c86f1a52fa1ad470c9aace18082d39ec0d2f918d11cc9ba28",
-                "sha256:d5aec89e349a6ec230805d0df882f3807f74fd6c1a2fa86864e3c2279059fed1"
+                "sha256:04a91bcf94e2cf74a44a1a874d651a2e853ed354b6e822f3b7487751465d5c2b",
+                "sha256:fa93d06737aa02bacd05794768508bb97d2fbee28cb3bca04eaae92f0ca953d6"
             ],
             "index": "pypi",
             "markers": "python_version >= '3.9'",
-            "version": "==0.25.0"
+            "version": "==0.26.0"
         },
         "prompt-toolkit": {
             "hashes": [
