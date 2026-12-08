@@ -57,7 +57,7 @@ whitenoise = "==6.9.0"
 xlsxwriter = "==3.3.5"
 
 [dev-packages]
-coverage = "==7.16.1"
+coverage = "==7.18.0"
 django-debug-toolbar = "==6.3.0"
 django-extensions = "==4.1"
 locust = "~=2.43"
