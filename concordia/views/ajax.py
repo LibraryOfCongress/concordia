@@ -26,6 +26,7 @@ from concordia.models import (
     ConcordiaUser,
     Tag,
     Transcription,
+    TranscriptionStatus,
     UserAssetTagCollection,
 )
 from concordia.signals.signals import (
@@ -161,6 +162,45 @@ def ajax_messages(request: HttpRequest) -> JsonResponse:
             ]
         }
     )
+
+
+def get_contribution_asset(asset_pk: Union[int, str]) -> Asset:
+    """
+    Load an asset for a contribution endpoint, applying the same visibility
+    rules as the public asset page (asset, item, project and campaign published).
+    """
+    return get_object_or_404(
+        Asset.objects.published().filter(
+            item__published=True,
+            item__project__published=True,
+            item__project__campaign__published=True,
+        ),
+        pk=asset_pk,
+    )
+
+
+def completed_asset_response(asset: Asset, user) -> Union[JsonResponse, None]:
+    """
+    Completed assets are read-only for contributors; only staff can reopen
+    them from the admin. Mirror the editor lock on the server.
+
+    Logs a structured warning whenever a caller is blocked by this lock, so
+    there's an audit trail for attempts to modify a completed asset's
+    transcription -- centralized here so every call site gets it for free.
+    """
+    if asset.transcription_status == TranscriptionStatus.COMPLETED:
+        structured_logger.warning(
+            "Rejected: asset transcription already completed.",
+            event_code="asset_completed_locked",
+            reason="Asset transcription_status is COMPLETED",
+            reason_code="already_completed",
+            user=user,
+            asset=asset,
+        )
+        return JsonResponse(
+            {"error": "This transcription has been completed"}, status=409
+        )
+    return None
 
 
 def get_transcription_superseded(
@@ -324,8 +364,12 @@ def generate_ocr_transcription(
         }
         ```
     """
-    asset = get_object_or_404(Asset, pk=asset_pk)
+    asset = get_contribution_asset(asset_pk)
     user = request.user
+
+    locked = completed_asset_response(asset, user)
+    if locked:
+        return locked
 
     supersedes_pk = request.POST.get("supersedes")
     language = request.POST.get("language", None)
@@ -474,12 +518,16 @@ def rollback_transcription(
         }
         ```
     """
-    asset = get_object_or_404(Asset, pk=asset_pk)
+    asset = get_contribution_asset(asset_pk)
 
     if request.user.is_anonymous:
         user = get_anonymous_user()
     else:
         user = request.user
+
+    locked = completed_asset_response(asset, user)
+    if locked:
+        return locked
 
     try:
         transcription = asset.rollback_transcription(user)
@@ -582,12 +630,16 @@ def rollforward_transcription(
         }
         ```
     """
-    asset = get_object_or_404(Asset, pk=asset_pk)
+    asset = get_contribution_asset(asset_pk)
 
     if request.user.is_anonymous:
         user = get_anonymous_user()
     else:
         user = request.user
+
+    locked = completed_asset_response(asset, user)
+    if locked:
+        return locked
 
     try:
         transcription = asset.rollforward_transcription(user)
@@ -688,13 +740,17 @@ def save_transcription(
         }
         ```
     """
-    asset = get_object_or_404(Asset, pk=asset_pk)
+    asset = get_contribution_asset(asset_pk)
     logger.info("Saving transcription for %s (%s)", asset, asset.id)
 
     if request.user.is_anonymous:
         user = get_anonymous_user()
     else:
         user = request.user
+
+    locked = completed_asset_response(asset, user)
+    if locked:
+        return locked
 
     structured_logger.info(
         "Starting transcription save.",
@@ -835,8 +891,20 @@ def submit_transcription(request: HttpRequest, *, pk: Union[int, str]) -> JsonRe
         }
         ```
     """
-    transcription = get_object_or_404(Transcription, pk=pk)
+    transcription = get_object_or_404(
+        Transcription.objects.filter(
+            asset__published=True,
+            asset__item__published=True,
+            asset__item__project__published=True,
+            asset__item__project__campaign__published=True,
+        ),
+        pk=pk,
+    )
     asset = transcription.asset
+
+    locked = completed_asset_response(asset, request.user)
+    if locked:
+        return locked
 
     logger.info(
         "Transcription %s submitted for %s (%s)", transcription.id, asset, asset.id
@@ -968,7 +1036,15 @@ def review_transcription(request: HttpRequest, *, pk: Union[int, str]) -> JsonRe
         )
         return JsonResponse({"error": "Invalid action"}, status=400)
 
-    transcription = get_object_or_404(Transcription, pk=pk)
+    transcription = get_object_or_404(
+        Transcription.objects.filter(
+            asset__published=True,
+            asset__item__published=True,
+            asset__item__project__published=True,
+            asset__item__project__campaign__published=True,
+        ),
+        pk=pk,
+    )
     asset = transcription.asset
 
     logger.info(
@@ -991,6 +1067,10 @@ def review_transcription(request: HttpRequest, *, pk: Union[int, str]) -> JsonRe
         return JsonResponse(
             {"error": "This transcription has already been reviewed"}, status=400
         )
+
+    locked = completed_asset_response(asset, request.user)
+    if locked:
+        return locked
 
     if transcription.user.pk == request.user.pk and action == "accept":
         logger.warning("Attempted self-acceptance for transcription %s", transcription)
@@ -1094,7 +1174,7 @@ def submit_tags(request: HttpRequest, *, asset_pk: Union[int, str]) -> JsonRespo
         }
         ```
     """
-    asset = get_object_or_404(Asset, pk=asset_pk)
+    asset = get_contribution_asset(asset_pk)
     structured_logger.info(
         "Starting tag submission.",
         event_code="tag_submit_start",
