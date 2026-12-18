@@ -1,7 +1,7 @@
 {
     "devDependencies": {
         "@axe-core/cli": "^4.14.0",
-        "@puppeteer/browsers": "^3.2.6",
+        "@puppeteer/browsers": "^3.3.1",
         "child_process": "^1.0.2",
         "sass-embedded": "^1.108.2",
         "stylelint-value-no-unknown-custom-properties": "^6.1.1",
