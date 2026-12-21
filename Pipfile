@@ -29,7 +29,7 @@ django-redis = "==7.0.0"
 django-registration = "==3.4"
 django-robots = "==7.0"
 django-storages = { extras = ["s3"], version = "==1.14.6" }
-django-structlog = {extras = ["celery"], version = "==10.1.0"}
+django-structlog = {extras = ["celery"], version = "==11.0.0"}
 django-tinymce = "==5.0.0"
 django-vite = "~=3.2.0"
 hiredis = "~=3.5.0"
