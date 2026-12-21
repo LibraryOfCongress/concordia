@@ -1,33 +1,7 @@
 """
-Tests to check transcription status and published on the asset
-transcription contribution endpoints (rollback, rollforward, save,
-OCR generation,submit, review).
-
-Tests use of `get_contribution_asset()` / `completed_asset_response()` in
-concordia/views/ajax.py to verify these endpoints perform the two checks:
-
-1. STATUS CHECK (CompletedTranscriptionReopenTests)
-   Whether the transcription being touched has already been reviewed and
-   accepted (`Transcription.accepted`) or the asset's `transcription_status`
-   is COMPLETED.
-
-2. PUBLISHED CHECK (UnpublishedAssetTranscriptionLeakTests)
-   Whether `Asset.published` (and its item/project/campaign chain) is
-   True.
-
-Both checks also applied to `submit_transcription` and `review_transcription`
-`completed_asset_response()` as defense-in-depth/consistency.
-
-Each class demonstrates its issue with multiple callers (anonymous and an
-ordinary logged-in user with no special role and no prior relationship to
-the asset) to show the problem is the missing check itself, not the
-caller's authentication state.
-
-A third class, StructuredLoggerAuditTests, confirms `completed_asset_response`
-centrally emits a structured warning (`event_code="asset_completed_locked"`)
-whenever it blocks a request, so there's an audit trail for attempted
-reopen/overwrite of completed work across every call site.
-
+Tests that transcriptions can't be change after their status is COMPLETED and
+cannot be seen if any part of the hierarchy is not published at transcription
+contribution endpoints.
 """
 
 from unittest.mock import patch
@@ -99,7 +73,7 @@ class CompletedTranscriptionReopenTests(CreateTestUsers, TestCase):
 
     # -- rollback --------------------------------------------------------
 
-    def test_anonymous_cannot_reopen_completed_transcription_via_rollback(self):
+    def test_anonymous_cannot_reopen_completed_transcription(self):
         asset, _draft = self._create_asset_with_completed_transcription()
 
         self.client.logout()
@@ -110,7 +84,7 @@ class CompletedTranscriptionReopenTests(CreateTestUsers, TestCase):
         self._assert_locked(response)
         self._assert_still_completed(asset)
 
-    def test_authenticated_ordinary_user_cannot_reopen_completed_transcription_via_rollback(  # noqa: E501
+    def test_authenticated_ordinary_user_cannot_reopen_completed_transcription(  # noqa: E501
         self,
     ):
 
@@ -131,7 +105,7 @@ class CompletedTranscriptionReopenTests(CreateTestUsers, TestCase):
     # they can never change which row is `latest_transcription()`. These
     # two characterization tests document that directly: a stale draft
     # created *before* the asset was completed (lower pk) is still subject
-    # to the `completed_asset_response` lock -- confirming the lock is
+    # to the `asset_already_completed_error` lock -- confirming the lock is
     # consistently applied -- and, separately, confirm the asset's
     # COMPLETED status is unaffected by the stale row either way.
 
@@ -205,6 +179,8 @@ class UnpublishedAssetTranscriptionLeakTests(CreateTestUsers, TestCase):
 
     def test_anonymous_cannot_read_unpublished_asset_text_via_rollback(self):
         asset, _sensitive, _current = self._create_unpublished_asset_with_history()
+        transcription_count = asset.transcription_set.count()
+        status = asset.transcription_status
 
         self.client.logout()
         path = reverse("rollback-transcription", args=[asset.id])
@@ -212,17 +188,25 @@ class UnpublishedAssetTranscriptionLeakTests(CreateTestUsers, TestCase):
             response = self.client.post(path)
 
         self.assertEqual(404, response.status_code)
+        asset.refresh_from_db()
+        self.assertEqual(transcription_count, asset.transcription_set.count())
+        self.assertEqual(status, asset.transcription_status)
 
     def test_authenticated_ordinary_user_cannot_read_unpublished_asset_text_via_rollback(  # noqa: E501
         self,
     ):
         asset, _sensitive, _current = self._create_unpublished_asset_with_history()
+        transcription_count = asset.transcription_set.count()
+        status = asset.transcription_status
 
         self.login_user(username="ordinary_user")
         path = reverse("rollback-transcription", args=[asset.id])
         response = self.client.post(path)
 
         self.assertEqual(404, response.status_code)
+        asset.refresh_from_db()
+        self.assertEqual(transcription_count, asset.transcription_set.count())
+        self.assertEqual(status, asset.transcription_status)
 
     def test_anonymous_cannot_read_unpublished_asset_text_via_rollforward(self):
         asset = create_asset(published=False)
@@ -234,9 +218,12 @@ class UnpublishedAssetTranscriptionLeakTests(CreateTestUsers, TestCase):
             supersedes=first,
             text="SENSITIVE: second version, should not be public",
         )
+
         # Roll back once (as the "owning" user, simulating in-progress
         # editing) so there is something to roll forward to.
         asset.rollback_transcription(first.user)
+        transcription_count = asset.transcription_set.count()
+        status = asset.transcription_status
 
         self.client.logout()
         path = reverse("rollforward-transcription", args=[asset.id])
@@ -244,6 +231,9 @@ class UnpublishedAssetTranscriptionLeakTests(CreateTestUsers, TestCase):
             response = self.client.post(path)
 
         self.assertEqual(404, response.status_code)
+        asset.refresh_from_db()
+        self.assertEqual(transcription_count, asset.transcription_set.count())
+        self.assertEqual(status, asset.transcription_status)
 
     def test_submit_transcription_cannot_read_unpublished_asset_text(self):
         """
@@ -256,6 +246,8 @@ class UnpublishedAssetTranscriptionLeakTests(CreateTestUsers, TestCase):
         transcription = create_transcription(
             asset=asset, text="SENSITIVE: unpublished asset"
         )
+        transcription_count = asset.transcription_set.count()
+        status = asset.transcription_status
 
         self.client.logout()
         path = reverse("submit-transcription", args=[transcription.id])
@@ -263,11 +255,13 @@ class UnpublishedAssetTranscriptionLeakTests(CreateTestUsers, TestCase):
             response = self.client.post(path)
 
         self.assertEqual(404, response.status_code)
+        self.assertEqual(transcription_count, asset.transcription_set.count())
+        self.assertEqual(status, asset.transcription_status)
 
 
 class StructuredLoggerAuditTests(CreateTestUsers, TestCase):
     """
-    Confirms the audit trail: `completed_asset_response` is the single
+    Confirms the audit trail: `asset_already_completed_error` is the single
     place that logs a block, so every call site (rollback, rollforward,
     save, OCR generation, submit, review) gets it for free.
     """
@@ -297,5 +291,7 @@ class StructuredLoggerAuditTests(CreateTestUsers, TestCase):
         self.assertEqual(409, response.status_code)
         mock_logger.warning.assert_called_once()
         _args, kwargs = mock_logger.warning.call_args
-        self.assertEqual(kwargs.get("event_code"), "asset_completed_locked")
+        self.assertEqual(
+            kwargs.get("event_code"), "transcribe_attempt_on_completed_asset"
+        )
         self.assertEqual(kwargs.get("asset"), asset)

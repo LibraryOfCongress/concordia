@@ -56,8 +56,8 @@ AJAX endpoints for dynamic client interactions
 -   **get_transcription_superseded** - Determines if the superseded transcription is valid
 -   **update_reservation** - Updates the timestamp for a reservation
 -   **obtain_reservation** - Creates a new reservation
--   **get_contribution_asset** - Enforce UI asset published chain on contribution endpoint
--   **completed_asset_response** - Lock COMPLETED assets server-side
+-   **get_visible_asset_or_404** - Enforce UI asset published chain on contribution endpoint
+-   **asset_already_completed_error** - Lock COMPLETED assets server-side
 
 ## assets.py
 
