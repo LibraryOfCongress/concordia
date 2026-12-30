@@ -18,7 +18,7 @@
         "chroma-js": "^3.3.0",
         "codemirror": "^5.65.19",
         "fancy-log": "^2.0.0",
-        "jquery": "^3.5.1",
+        "jquery": "^4.1.0",
         "js-cookie": "^3.0.8",
         "openseadragon": "^6.1.1",
         "openseadragon-filters": "^2.2.0",
