@@ -95,6 +95,9 @@ class AssetDetailView(AnonymousUserValidationCheckMixin, APIDetailView):
 
     def get_queryset(self) -> QuerySet[Asset]:
         asset_qs = Asset.objects.published().filter(
+            item__published=True,
+            item__project__published=True,
+            item__project__campaign__published=True,
             item__project__campaign__slug=self.kwargs["campaign_slug"],
             item__project__slug=self.kwargs["project_slug"],
             item__item_id=self.kwargs["item_id"],
